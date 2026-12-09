@@ -164,21 +164,21 @@ def test_build_parser_accepts_all_stages_and_rejects_conflicting_date_flags() ->
         "collapse-wide",
         "enrich-weather",
     ):
-        args = parser.parse_args(["--config", "configs/pipeline.toml", "--stage", stage])
+        args = parser.parse_args(["--config", "configs/general_config.toml", "--stage", stage])
         assert args.stage == stage
         assert args.log_level == "INFO"
         assert args.reset_checkpoint is False
 
     with pytest.raises(SystemExit):
         parser.parse_args(
-            ["--config", "configs/pipeline.toml", "--months", "3", "--years", "1"]
+            ["--config", "configs/general_config.toml", "--months", "3", "--years", "1"]
         )
 
     with pytest.raises(SystemExit):
         parser.parse_args(
             [
                 "--config",
-                "configs/pipeline.toml",
+                "configs/general_config.toml",
                 "--months",
                 "3",
                 "--datetime-from",
@@ -187,7 +187,7 @@ def test_build_parser_accepts_all_stages_and_rejects_conflicting_date_flags() ->
         )
 
     with pytest.raises(SystemExit):
-        parser.parse_args(["--config", "configs/pipeline.toml", "--stage", "invalid"])
+        parser.parse_args(["--config", "configs/general_config.toml", "--stage", "invalid"])
 
 
 def test_main_fails_fast_when_key_or_stations_missing(
@@ -196,7 +196,6 @@ def test_main_fails_fast_when_key_or_stations_missing(
     """Verify preflight exits cleanly before creating outputs or calling any API."""
     from air_data import cli
 
-    project_root, config_path = write_test_project(tmp_path)
     monkeypatch.delenv("OPENAQ_API_KEY", raising=False)
 
     def _forbidden_client(*args: Any, **kwargs: Any) -> Any:
@@ -205,18 +204,19 @@ def test_main_fails_fast_when_key_or_stations_missing(
     monkeypatch.setattr(cli, "OpenAQClient", _forbidden_client)
     monkeypatch.setattr(cli, "OpenMeteoClient", _forbidden_client)
 
-    (project_root / "configs" / "openaq-key.txt").unlink()
-    with pytest.raises(SystemExit, match=r"^error:"):
-        cli.main(["--config", str(config_path)])
-    assert not (project_root / "results").exists()
-
-    (project_root / "configs" / "openaq-key.txt").write_text(
-        "valid-key\n", encoding="utf-8"
+    proj_no_key, cfg_no_key = write_test_project(
+        tmp_path / "no_key", overrides={"openaq": {"api_key": ""}}
     )
-    (project_root / "configs" / "stations.txt").unlink()
     with pytest.raises(SystemExit, match=r"^error:"):
-        cli.main(["--config", str(config_path)])
-    assert not (project_root / "results").exists()
+        cli.main(["--config", str(cfg_no_key)])
+    assert not (proj_no_key / "results").exists()
+
+    proj_no_stations, cfg_no_stations = write_test_project(
+        tmp_path / "no_stations", overrides={"openaq": {"stations": []}}
+    )
+    with pytest.raises(SystemExit, match=r"^error:"):
+        cli.main(["--config", str(cfg_no_stations)])
+    assert not (proj_no_stations / "results").exists()
 
 
 def test_main_executes_full_5_stage_pipeline_with_fake_clients_and_writes_snapshot(
@@ -225,19 +225,17 @@ def test_main_executes_full_5_stage_pipeline_with_fake_clients_and_writes_snapsh
     """Verify end-to-end 5-stage orchestration, unit-tagged columns, and secret-free snapshot."""
     from air_data import cli
 
+    secret_token = "TOP_SECRET_OPENAQ_TOKEN_999"
     project_root, config_path = write_test_project(
         tmp_path,
         overrides={
-            "openaq": {"request_delay_seconds": 0.0},
+            "openaq": {
+                "api_key": secret_token,
+                "stations": ["235220"],
+                "request_delay_seconds": 0.0,
+            },
             "weather": {"request_delay_seconds": 0.0},
         },
-    )
-    secret_token = "TOP_SECRET_OPENAQ_TOKEN_999"
-    (project_root / "configs" / "openaq-key.txt").write_text(
-        f"{secret_token}\n", encoding="utf-8"
-    )
-    (project_root / "configs" / "stations.txt").write_text(
-        "235220\n", encoding="utf-8"
     )
 
     _FakeOpenAQClient.calls = []
@@ -296,9 +294,8 @@ def test_main_works_from_different_cwd(
 
     project_root, config_path = write_test_project(
         tmp_path / "proj",
-        overrides={"openaq": {"request_delay_seconds": 0.0}},
+        overrides={"openaq": {"stations": ["235220"], "request_delay_seconds": 0.0}},
     )
-    (project_root / "configs" / "stations.txt").write_text("235220\n", encoding="utf-8")
     other_cwd = tmp_path / "other_cwd"
     other_cwd.mkdir()
 
@@ -390,10 +387,7 @@ def test_main_handles_keyboard_interrupt_saves_checkpoint_and_returns_130(
 
     project_root, config_path = write_test_project(
         tmp_path,
-        overrides={"openaq": {"request_delay_seconds": 0.0}},
-    )
-    (project_root / "configs" / "stations.txt").write_text(
-        "235220\n235234\n", encoding="utf-8"
+        overrides={"openaq": {"stations": ["235220", "235234"], "request_delay_seconds": 0.0}},
     )
 
     class _InterruptingOpenAQClient(_FakeOpenAQClient):
@@ -419,9 +413,8 @@ def test_main_reset_checkpoint_clears_prior_indices(
 
     project_root, config_path = write_test_project(
         tmp_path,
-        overrides={"openaq": {"request_delay_seconds": 0.0}},
+        overrides={"openaq": {"stations": ["235220"], "request_delay_seconds": 0.0}},
     )
-    (project_root / "configs" / "stations.txt").write_text("235220\n", encoding="utf-8")
     ckpt = CheckpointManager(project_root / "results" / "etl_checkpoint.json")
     ckpt.update_station(99)
 
@@ -450,9 +443,8 @@ def test_run_pipeline_uses_injected_factories_and_rejects_unknown_stage(
 
     project_root, config_path = write_test_project(
         tmp_path,
-        overrides={"openaq": {"request_delay_seconds": 0.0}},
+        overrides={"openaq": {"stations": ["235220"], "request_delay_seconds": 0.0}},
     )
-    (project_root / "configs" / "stations.txt").write_text("235220\n", encoding="utf-8")
     cfg = load_config(config_path)
     startup = validate_startup_inputs(cfg, environ={})
 
@@ -486,15 +478,19 @@ def test_run_pipeline_uses_injected_factories_and_rejects_unknown_stage(
 def test_main_validates_date_bounds_and_supports_env_api_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify invalid date flags fail fast before outputs and env API key works without file."""
+    """Verify invalid date flags fail fast before outputs and env API key works without TOML key."""
     from air_data import cli
 
     project_root, config_path = write_test_project(
         tmp_path,
-        overrides={"openaq": {"request_delay_seconds": 0.0}},
+        overrides={
+            "openaq": {
+                "api_key": "",
+                "stations": ["235220"],
+                "request_delay_seconds": 0.0,
+            }
+        },
     )
-    (project_root / "configs" / "openaq-key.txt").unlink()
-    (project_root / "configs" / "stations.txt").write_text("235220\n", encoding="utf-8")
     monkeypatch.setenv("OPENAQ_API_KEY", "env-cli-key")
     monkeypatch.setattr(cli, "OpenAQClient", _FakeOpenAQClient)
 

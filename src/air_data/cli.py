@@ -1,7 +1,7 @@
 """Command-line entry point and 5-stage pipeline orchestrator for air-data.
 
 Orchestrates the end-to-end air-quality and meteorological ETL pipeline
-configured via ``configs/pipeline.toml``:
+configured via ``configs/general_config.toml``:
     1. ``extract-list``: Fetch OpenAQ station metadata and sensor catalogs to
        ``results/sensor_list.csv``.
     2. ``extract-values``: Fetch paginated OpenAQ measurements to
@@ -14,14 +14,14 @@ configured via ``configs/pipeline.toml``:
        hourly station rows in ``results/sensor_values_enriched.csv``.
 
 Prerequisites:
-    - TOML configuration file (for example, ``configs/pipeline.toml``).
-    - OpenAQ API key in ``OPENAQ_API_KEY`` or ``configs/openaq-key.txt``.
-    - Non-empty station ID list in ``configs/stations.txt``.
+    - TOML configuration file (for example, ``configs/general_config.toml``).
+    - OpenAQ API key in ``OPENAQ_API_KEY`` or ``openaq.api_key`` in the TOML file.
+    - Non-empty station ID list in ``openaq.stations`` in the TOML file.
 
 Example Invocations:
-    python -m air_data --config configs/pipeline.toml
-    python -m air_data --config configs/pipeline.toml --months 3
-    python -m air_data --config configs/pipeline.toml --stage enrich-weather
+    python -m air_data --config configs/general_config.toml
+    python -m air_data --config configs/general_config.toml --months 3
+    python -m air_data --config configs/general_config.toml --stage enrich-weather
 """
 
 from __future__ import annotations
@@ -130,11 +130,11 @@ def build_parser() -> argparse.ArgumentParser:
     """
     epilog = (
         "Examples:\n"
-        "  python -m air_data --config configs/pipeline.toml\n"
-        "  python -m air_data --config configs/pipeline.toml --months 3\n"
-        "  python -m air_data --config configs/pipeline.toml --stage extract-list --reset-checkpoint\n"
-        "  python -m air_data --config configs/pipeline.toml --stage enrich-weather\n"
-        "  python -m air_data --config configs/pipeline.toml "
+        "  python -m air_data --config configs/general_config.toml\n"
+        "  python -m air_data --config configs/general_config.toml --months 3\n"
+        "  python -m air_data --config configs/general_config.toml --stage extract-list --reset-checkpoint\n"
+        "  python -m air_data --config configs/general_config.toml --stage enrich-weather\n"
+        "  python -m air_data --config configs/general_config.toml "
         "--datetime-from 2025-01-01T00:00:00Z --datetime-to 2025-01-31T23:59:59Z"
     )
     parser = argparse.ArgumentParser(
@@ -150,7 +150,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         type=Path,
         required=True,
-        help="Path to the pipeline TOML configuration file (e.g., configs/pipeline.toml).",
+        help="Path to the pipeline TOML configuration file (e.g., configs/general_config.toml).",
     )
     parser.add_argument(
         "--stage",
@@ -282,12 +282,12 @@ def run_pipeline(
     datetime_from: str | None,
     datetime_to: str | None,
     reset_checkpoint: bool,
-    openaq_client_factory: Callable[
-        [PipelineConfig, StartupInputs], OpenAQClientProtocol
-    ]
-    | None = None,
-    weather_client_factory: Callable[[PipelineConfig], WeatherClientProtocol]
-    | None = None,
+    openaq_client_factory: (
+        Callable[[PipelineConfig, StartupInputs], OpenAQClientProtocol] | None
+    ) = None,
+    weather_client_factory: (
+        Callable[[PipelineConfig], WeatherClientProtocol] | None
+    ) = None,
 ) -> Path:
     """Execute one or all pipeline stages and write a resolved configuration snapshot.
 
@@ -361,9 +361,7 @@ def run_pipeline(
 
         if stage in ("all", "enrich-weather"):
             with _managed_client(meteo_factory(config)) as weather_client:
-                weather_units = enrich_with_weather(
-                    config, checkpoint, weather_client
-                )
+                weather_units = enrich_with_weather(config, checkpoint, weather_client)
     except KeyboardInterrupt:
         checkpoint.save()
         raise

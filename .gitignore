@@ -1,4 +1,4 @@
-configs/openaq-key.txt
+configs/general_config.toml
 results/
 __pycache__/
 *.pyc

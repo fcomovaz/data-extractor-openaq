@@ -6,15 +6,14 @@ Reproducible, zero-dependency Python 3.11+ ETL pipeline that extracts OpenAQ v3 
 
 ```text
 air-data/
-├── .gitignore                        # Excludes secrets, results/, caches, and build artifacts
+├── .gitignore                        # Excludes general_config.toml, results/, caches, and build artifacts
 ├── AGENTS.md                         # Engineering and scientific reproducibility guidelines
 ├── PLAN.md                           # Historical refactor implementation plan
 ├── README.md                         # Project documentation
 ├── pyproject.toml                    # Package metadata, root anchor, scripts, and pytest config
 ├── configs/
-│   ├── pipeline.toml                 # Single source of truth for all 32 pipeline settings
-│   ├── openaq-key.txt                # OpenAQ API key (gitignored; optional if env var is set)
-│   └── stations.txt                  # One OpenAQ station ID per line (# comments/blanks ignored)
+│   ├── general_config.toml           # Single source of truth for all 32 settings, API key, and stations (gitignored)
+│   └── general_config.example.toml   # Tracked template with placeholder API key
 ├── results/                          # Runtime outputs, checkpoints, logs, and snapshot (gitignored)
 │   ├── etl_checkpoint.json           # Atomic resume state across Stages 1, 2, and 5
 │   ├── etl_requests.log              # Structured UTF-8 execution log
@@ -72,17 +71,17 @@ Run the pipeline either as an installed package/console script or directly from 
 
 ```powershell
 # Installed editable package (module or console script)
-python -m air_data --config configs/pipeline.toml
-air-data --config configs/pipeline.toml
+python -m air_data --config configs/general_config.toml
+air-data --config configs/general_config.toml
 
 # Without installing (PowerShell)
 $env:PYTHONPATH = "src"
-python -m air_data --config configs/pipeline.toml
+python -m air_data --config configs/general_config.toml
 ```
 
 ```bash
 # Without installing (POSIX shell)
-PYTHONPATH=src python -m air_data --config configs/pipeline.toml
+PYTHONPATH=src python -m air_data --config configs/general_config.toml
 ```
 
 - **Why `python -m air_data` (or `PYTHONPATH=src`) instead of `python -m src.air_data`:** `pyproject.toml` configures `[tool.setuptools.packages.find] where = ["src"]`, making `air_data` the top-level package while `src/` is a source-layout container (not a Python package). All modules import `air_data.*` directly, so `python -m src.air_data` fails with `ModuleNotFoundError: No module named 'air_data'` unless `src` is on `sys.path` or installed.
@@ -92,14 +91,14 @@ PYTHONPATH=src python -m air_data --config configs/pipeline.toml
 
 Before creating `results/` artifacts or issuing HTTP calls, `cli.py` validates configuration, credentials, and station targets:
 
-1. **TOML Validation:** All 32 keys in `configs/pipeline.toml` must be present, correctly typed, and within valid bounds.
-2. **OpenAQ API Key:** Checks the environment variable named by `openaq.api_key_env_var` (`OPENAQ_API_KEY` by default) first; if unset or blank, reads `paths.api_key_file` (`configs/openaq-key.txt`, UTF-8/BOM-safe, whitespace-trimmed). Aborts immediately if neither yields a non-empty key.
-3. **Station Targets:** Reads `paths.stations_file` (`configs/stations.txt`, UTF-8/BOM-safe), stripping inline `#` comments and ignoring blank or `#`-only lines. Aborts immediately if missing or empty.
+1. **TOML Validation:** All 32 keys in `configs/general_config.toml` must be present, correctly typed, and within valid bounds.
+2. **OpenAQ API Key:** Checks the environment variable named by `openaq.api_key_env_var` (`OPENAQ_API_KEY` by default) first; if unset or blank, uses `openaq.api_key` from the TOML file. Aborts immediately if neither yields a non-empty key.
+3. **Station Targets:** Reads `openaq.stations` (non-empty array of string or integer station IDs) from `configs/general_config.toml`. Aborts immediately if missing or empty.
 
 ## CLI Reference
 
 ```powershell
-python -m air_data --config configs/pipeline.toml [--stage STAGE] [--months N | --years N | --datetime-from ISO] [--datetime-to ISO] [--reset-checkpoint] [--log-level LEVEL]
+python -m air_data --config configs/general_config.toml [--stage STAGE] [--months N | --years N | --datetime-from ISO] [--datetime-to ISO] [--reset-checkpoint] [--log-level LEVEL]
 ```
 
 | Flag | Default | Rules & Behavior |
@@ -126,17 +125,15 @@ python -m air_data --config configs/pipeline.toml [--stage STAGE] [--months N | 
 | `130` | Interrupted via `Ctrl+C` (`KeyboardInterrupt`); checkpoint is saved atomically before exiting. |
 | Non-zero (`1`) | Fatal operational error (`OSError`, `ValueError`, `OpenAQError`, or `OpenMeteoError`), emitting `error: <message>` to `stderr`. |
 
-## Configuration (`configs/pipeline.toml`)
+## Configuration (`configs/general_config.toml`)
 
-All **32 keys** across `[paths]`, `[openaq]`, `[transform]`, and `[weather]` are required with **no hidden defaults**—missing, mistyped, or out-of-range values fail startup validation immediately.
+All **32 keys** across `[paths]`, `[openaq]`, `[transform]`, and `[weather]` are required with **no hidden defaults**—missing, mistyped, or out-of-range values fail startup validation immediately. Copy `configs/general_config.example.toml` to `configs/general_config.toml` to create a local config.
 
-**Split path anchoring:** Relative `output_dir`, `api_key_file`, and `stations_file` resolve against `project_root`; the remaining 8 relative file paths resolve against `output_dir` (absolute paths are preserved unchanged).
+**Path anchoring:** Relative `output_dir` resolves against `project_root`; the remaining 8 relative output file paths resolve against `output_dir` (absolute paths are preserved unchanged).
 
-| Section | Key | Default (`pipeline.toml`) | Type / Constraint | Purpose |
+| Section | Key | Default (`general_config.example.toml`) | Type / Constraint | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
 | `[paths]` | `output_dir` | `"results"` | non-empty `str` | Output directory (anchored to `project_root`). |
-| `[paths]` | `api_key_file` | `"configs/openaq-key.txt"` | non-empty `str` | Fallback OpenAQ key file (anchored to `project_root`). |
-| `[paths]` | `stations_file` | `"configs/stations.txt"` | non-empty `str` | Station ID list file (anchored to `project_root`). |
 | `[paths]` | `checkpoint_file` | `"etl_checkpoint.json"` | non-empty `str` | Atomic JSON checkpoint file (anchored to `output_dir`). |
 | `[paths]` | `log_file` | `"etl_requests.log"` | non-empty `str` | Persistent UTF-8 log file (anchored to `output_dir`). |
 | `[paths]` | `config_snapshot_file` | `"resolved_config.json"` | non-empty `str` | Secret-free run snapshot JSON (anchored to `output_dir`). |
@@ -146,7 +143,9 @@ All **32 keys** across `[paths]`, `[openaq]`, `[transform]`, and `[weather]` are
 | `[paths]` | `sensor_values_collapsed_file` | `"sensor_values_collapsed.csv"` | non-empty `str` | Stage 4 CSV output (anchored to `output_dir`). |
 | `[paths]` | `sensor_values_enriched_file` | `"sensor_values_enriched.csv"` | non-empty `str` | Stage 5 CSV output (anchored to `output_dir`). |
 | `[openaq]` | `api_host` | `"api.openaq.org"` | non-empty `str` | OpenAQ HTTPS hostname (without URL scheme). |
-| `[openaq]` | `api_key_env_var` | `"OPENAQ_API_KEY"` | non-empty `str` | Env var checked before `api_key_file`. |
+| `[openaq]` | `api_key` | `"YOUR_OPENAQ_API_KEY"` | `str` | Fallback OpenAQ API key when `api_key_env_var` is unset/blank. |
+| `[openaq]` | `api_key_env_var` | `"OPENAQ_API_KEY"` | non-empty `str` | Env var checked before `openaq.api_key`. |
+| `[openaq]` | `stations` | `["235220", ...]` | non-empty `list[str \| int]` | OpenAQ station IDs to extract. |
 | `[openaq]` | `timeout_seconds` | `30.0` | finite `float > 0` | OpenAQ per-request HTTPS timeout in seconds. |
 | `[openaq]` | `request_delay_seconds` | `4.0` | finite `float >= 0` | Delay in seconds between OpenAQ API calls. |
 | `[openaq]` | `page_limit` | `1000` | `int > 0` | Maximum measurements requested per OpenAQ page. |

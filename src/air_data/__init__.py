@@ -1,6 +1,6 @@
 """Reproducible OpenAQ air-quality and Open-Meteo ERA5 weather ETL package.
 
-Pipeline stages configured via ``configs/pipeline.toml``:
+Pipeline stages configured via ``configs/general_config.toml``:
     1. ``extract-list``: Fetch station metadata and sensor catalogs to ``sensor_list.csv``.
     2. ``extract-values``: Fetch raw sensor measurements to ``sensor_values.csv``.
     3. ``convert-wide``: Pivot raw rows to unit-tagged columns in ``sensor_values_wide.csv``.

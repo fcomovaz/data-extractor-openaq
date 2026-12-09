@@ -34,8 +34,6 @@ class PathsConfig:
 
     Attributes:
         output_dir: Directory where stage outputs, logs, and checkpoints are written.
-        api_key_file: Path to fallback OpenAQ API key text file.
-        stations_file: Path to newline-delimited station ID list.
         checkpoint_file: Path to atomic JSON checkpoint file under ``output_dir``.
         log_file: Path to structured pipeline log file under ``output_dir``.
         config_snapshot_file: Path to non-secret JSON config snapshot under ``output_dir``.
@@ -47,8 +45,6 @@ class PathsConfig:
     """
 
     output_dir: Path
-    api_key_file: Path
-    stations_file: Path
     checkpoint_file: Path
     log_file: Path
     config_snapshot_file: Path
@@ -65,7 +61,9 @@ class OpenAQConfig:
 
     Attributes:
         api_host: OpenAQ API hostname (without scheme).
-        api_key_env_var: Environment variable name checked before ``api_key_file``.
+        api_key: Fallback OpenAQ API key declared in TOML (may be empty if env var is set).
+        api_key_env_var: Environment variable name checked before ``api_key``.
+        stations: Non-empty ordered tuple of OpenAQ station ID strings.
         timeout_seconds: Per-request HTTPS timeout in seconds (``> 0``).
         request_delay_seconds: Delay in seconds between OpenAQ HTTP calls (``>= 0``).
         page_limit: Maximum measurements per OpenAQ page request (``> 0``).
@@ -75,7 +73,9 @@ class OpenAQConfig:
     """
 
     api_host: str
+    api_key: str
     api_key_env_var: str
+    stations: tuple[str, ...]
     timeout_seconds: float
     request_delay_seconds: float
     page_limit: int
@@ -307,6 +307,44 @@ def _anchor_path(raw_path: str, anchor: Path) -> Path:
     return (anchor / candidate).resolve()
 
 
+def _require_optional_string(table: Mapping[str, Any], section: str, key: str) -> str:
+    """Validate a required TOML string key that may be empty."""
+    section_value = table.get(section)
+    if not isinstance(section_value, Mapping):
+        raise ValueError(f"Missing required config section [{section}].")
+    if key not in section_value:
+        raise ValueError(f"Missing required config key [{section}].{key}.")
+    value = section_value[key]
+    if not isinstance(value, str):
+        raise ValueError(
+            f"Config key [{section}].{key} must be a string, got {type(value).__name__}."
+        )
+    return value.strip()
+
+
+def _require_station_list(
+    table: Mapping[str, Any], section: str, key: str
+) -> tuple[str, ...]:
+    """Validate a non-empty TOML array of station IDs (strings or integers)."""
+    raw_items = _require_key(table, section, key, list)
+    if not raw_items:
+        raise ValueError(f"Config key [{section}].{key} must not be empty.")
+
+    stations: list[str] = []
+    for index, item in enumerate(raw_items):
+        if isinstance(item, bool) or not isinstance(item, (str, int)):
+            raise ValueError(
+                f"Config key [{section}].{key}[{index}] must be a string or integer."
+            )
+        cleaned = str(item).strip()
+        if not cleaned:
+            raise ValueError(
+                f"Config key [{section}].{key}[{index}] must not be blank."
+            )
+        stations.append(cleaned)
+    return tuple(stations)
+
+
 def _parse_paths_config(table: Mapping[str, Any], project_root: Path) -> PathsConfig:
     """Parse and resolve ``[paths]`` relative to ``project_root`` and ``output_dir``."""
     output_dir = _anchor_path(
@@ -314,12 +352,6 @@ def _parse_paths_config(table: Mapping[str, Any], project_root: Path) -> PathsCo
     )
     return PathsConfig(
         output_dir=output_dir,
-        api_key_file=_anchor_path(
-            _require_key(table, "paths", "api_key_file", str), project_root
-        ),
-        stations_file=_anchor_path(
-            _require_key(table, "paths", "stations_file", str), project_root
-        ),
         checkpoint_file=_anchor_path(
             _require_key(table, "paths", "checkpoint_file", str), output_dir
         ),
@@ -353,7 +385,9 @@ def _parse_openaq_config(table: Mapping[str, Any]) -> OpenAQConfig:
     """Parse and validate ``[openaq]`` parameters."""
     return OpenAQConfig(
         api_host=_require_key(table, "openaq", "api_host", str),
+        api_key=_require_optional_string(table, "openaq", "api_key"),
         api_key_env_var=_require_key(table, "openaq", "api_key_env_var", str),
+        stations=_require_station_list(table, "openaq", "stations"),
         timeout_seconds=_require_positive_float(table, "openaq", "timeout_seconds"),
         request_delay_seconds=_require_non_negative_float(
             table, "openaq", "request_delay_seconds"
@@ -487,53 +521,22 @@ def load_config(
 
 
 def _resolve_api_key(config: PipelineConfig, env: Mapping[str, str]) -> str:
-    """Resolve OpenAQ API key from configured env var first, then key file."""
+    """Resolve OpenAQ API key from configured env var first, then TOML ``openaq.api_key``."""
     env_var = config.openaq.api_key_env_var
     env_value = env.get(env_var, "").strip()
     if env_value:
         logger.debug("Resolved OpenAQ API key from environment variable %s", env_var)
         return env_value
 
-    key_path = config.paths.api_key_file
-    if not key_path.is_file():
-        raise FileNotFoundError(
-            f"OpenAQ API key file not found at {key_path}. "
-            f"Set environment variable {env_var} or create {key_path}."
-        )
+    toml_value = config.openaq.api_key.strip()
+    if toml_value:
+        logger.debug("Resolved OpenAQ API key from TOML configuration")
+        return toml_value
 
-    file_value = key_path.read_text(encoding="utf-8-sig").strip()
-    if not file_value:
-        raise ValueError(
-            f"OpenAQ API key file is empty at {key_path}. "
-            f"Set {env_var} or write a valid API key to {key_path}."
-        )
-
-    logger.debug("Resolved OpenAQ API key from file %s", key_path)
-    return file_value
-
-
-def _load_station_ids(stations_path: Path) -> tuple[str, ...]:
-    """Read station IDs from ``stations_path``, ignoring blank and ``#`` lines."""
-    if not stations_path.is_file():
-        raise FileNotFoundError(
-            f"Stations file not found at {stations_path}. "
-            "Create it with one OpenAQ station ID per line."
-        )
-
-    raw_text = stations_path.read_text(encoding="utf-8-sig")
-    station_ids: list[str] = []
-    for raw_line in raw_text.splitlines():
-        cleaned = raw_line.split("#", 1)[0].strip()
-        if cleaned:
-            station_ids.append(cleaned)
-
-    if not station_ids:
-        raise ValueError(
-            f"No station IDs found in {stations_path}. "
-            "Provide at least one non-blank, non-comment station ID."
-        )
-
-    return tuple(station_ids)
+    raise ValueError(
+        f"OpenAQ API key is empty. Set environment variable {env_var} "
+        f"or provide [openaq].api_key in {config.config_path}."
+    )
 
 
 def validate_startup_inputs(
@@ -542,9 +545,8 @@ def validate_startup_inputs(
     """Validate API credentials and station inputs before touching outputs or APIs.
 
     Checks ``config.openaq.api_key_env_var`` in ``environ`` first and falls back
-    to ``config.paths.api_key_file`` only when the environment variable is unset
-    or blank. Reads station IDs from ``config.paths.stations_file``, stripping
-    inline ``#`` comments and skipping blank lines.
+    to ``config.openaq.api_key`` when the environment variable is unset or blank.
+    Uses the validated station IDs from ``config.openaq.stations``.
 
     Args:
         config: Validated ``PipelineConfig`` instance.
@@ -554,12 +556,11 @@ def validate_startup_inputs(
         ``StartupInputs`` containing the non-empty API key and station IDs.
 
     Raises:
-        FileNotFoundError: If required credential or station files are missing.
-        ValueError: If credentials or station IDs resolve to empty values.
+        ValueError: If no non-empty OpenAQ API key is available.
     """
     env = os.environ if environ is None else environ
     api_key = _resolve_api_key(config, env)
-    station_ids = _load_station_ids(config.paths.stations_file)
+    station_ids = config.openaq.stations
     logger.info("Preflight passed for %d station(s)", len(station_ids))
     return StartupInputs(api_key=api_key, station_ids=station_ids)
 
@@ -599,8 +600,6 @@ def write_config_snapshot(
         "config_path": str(config.config_path),
         "paths": {
             "output_dir": str(config.paths.output_dir),
-            "api_key_file": str(config.paths.api_key_file),
-            "stations_file": str(config.paths.stations_file),
             "checkpoint_file": str(config.paths.checkpoint_file),
             "log_file": str(config.paths.log_file),
             "config_snapshot_file": str(config.paths.config_snapshot_file),
@@ -617,6 +616,7 @@ def write_config_snapshot(
         "openaq": {
             "api_host": config.openaq.api_host,
             "api_key_env_var": config.openaq.api_key_env_var,
+            "stations": list(config.openaq.stations),
             "timeout_seconds": config.openaq.timeout_seconds,
             "request_delay_seconds": config.openaq.request_delay_seconds,
             "page_limit": config.openaq.page_limit,

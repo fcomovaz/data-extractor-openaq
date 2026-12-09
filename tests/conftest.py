@@ -10,8 +10,6 @@ from typing import Any
 DEFAULT_PIPELINE_CONFIG: dict[str, dict[str, Any]] = {
     "paths": {
         "output_dir": "results",
-        "api_key_file": "configs/openaq-key.txt",
-        "stations_file": "configs/stations.txt",
         "checkpoint_file": "etl_checkpoint.json",
         "log_file": "etl_requests.log",
         "config_snapshot_file": "resolved_config.json",
@@ -23,7 +21,9 @@ DEFAULT_PIPELINE_CONFIG: dict[str, dict[str, Any]] = {
     },
     "openaq": {
         "api_host": "api.openaq.org",
+        "api_key": "test-api-key",
         "api_key_env_var": "OPENAQ_API_KEY",
+        "stations": ["235220", "235234"],
         "timeout_seconds": 30.0,
         "request_delay_seconds": 4.0,
         "page_limit": 1000,
@@ -110,9 +110,8 @@ def write_test_project(
 ) -> tuple[Path, Path]:
     """Create a self-contained temporary project layout for unit and CLI tests.
 
-    Creates ``pyproject.toml``, ``configs/pipeline.toml`` (with optional
-    recursive ``overrides`` where ``None`` omits a section or key),
-    ``configs/openaq-key.txt``, and ``configs/stations.txt``.
+    Creates ``pyproject.toml`` and ``configs/general_config.toml`` (with optional
+    recursive ``overrides`` where ``None`` omits a section or key).
 
     Args:
         tmp_path: Temporary directory root provided by pytest.
@@ -129,14 +128,12 @@ def write_test_project(
         '[project]\nname = "air-data-test"\nversion = "0.0.0"\n',
         encoding="utf-8",
     )
-    (configs_dir / "openaq-key.txt").write_text("test-api-key\n", encoding="utf-8")
-    (configs_dir / "stations.txt").write_text("235220\n235234\n", encoding="utf-8")
 
     merged = (
         _deep_merge(DEFAULT_PIPELINE_CONFIG, overrides)
         if overrides is not None
         else copy.deepcopy(DEFAULT_PIPELINE_CONFIG)
     )
-    config_path = configs_dir / "pipeline.toml"
+    config_path = configs_dir / "general_config.toml"
     config_path.write_text(_dump_toml(merged), encoding="utf-8")
     return project_root, config_path

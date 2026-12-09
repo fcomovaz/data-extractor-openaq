@@ -330,9 +330,7 @@ def _fetch_station_weather(
     has_made_request: bool,
 ) -> tuple[dict[str, dict[str, float | None]], dict[str, str], bool]:
     """Fetch chunked Open-Meteo hourly weather data across a station's date span."""
-    chunks = chunk_date_range(
-        span.start_date, span.end_date, config.weather.chunk_days
-    )
+    chunks = chunk_date_range(span.start_date, span.end_date, config.weather.chunk_days)
     station_weather: dict[str, dict[str, float | None]] = {}
     observed_units: dict[str, str] = {}
     delay = config.weather.request_delay_seconds
@@ -439,14 +437,10 @@ def enrich_with_weather(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     start_idx = checkpoint.state.weather_station_idx
     write_header = (
-        (not output_path.exists())
-        or output_path.stat().st_size == 0
-        or start_idx == 0
+        (not output_path.exists()) or output_path.stat().st_size == 0 or start_idx == 0
     )
     if write_header:
-        with open(
-            output_path, mode="w", encoding=csv_encoding, newline=""
-        ) as handle:
+        with open(output_path, mode="w", encoding=csv_encoding, newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=output_fieldnames)
             writer.writeheader()
 
@@ -501,5 +495,8 @@ def enrich_with_weather(
             len(station_ids),
             len(enriched_rows),
         )
+
+    # log were the final file is written to
+    logger.info("Stage 5 complete; enriched CSV written to %s", output_path.resolve())
 
     return observed_units

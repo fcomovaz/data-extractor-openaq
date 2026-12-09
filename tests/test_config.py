@@ -75,7 +75,7 @@ def test_find_project_root_and_resolve_config_path(
     assert resolve_config_path(config_path, project_dir) == config_path
     assert resolve_config_path(Path("local.toml"), project_dir) == local_cfg.resolve()
     assert (
-        resolve_config_path(Path("configs/pipeline.toml"), project_dir)
+        resolve_config_path(Path("configs/general_config.toml"), project_dir)
         == config_path.resolve()
     )
 
@@ -97,8 +97,6 @@ def test_load_config_anchors_paths_independently_of_cwd(
     assert cfg.project_root == expected_root
     assert cfg.config_path == config_path.resolve()
     assert cfg.paths.output_dir == expected_out
-    assert cfg.paths.api_key_file == (expected_root / "configs" / "openaq-key.txt").resolve()
-    assert cfg.paths.stations_file == (expected_root / "configs" / "stations.txt").resolve()
     assert cfg.paths.checkpoint_file == expected_out / "etl_checkpoint.json"
     assert cfg.paths.log_file == expected_out / "etl_requests.log"
     assert cfg.paths.config_snapshot_file == expected_out / "resolved_config.json"
@@ -117,6 +115,8 @@ def test_load_config_anchors_paths_independently_of_cwd(
         {"transform": None},
         {"weather": None},
         {"paths": {"sensor_values_enriched_file": None}},
+        {"openaq": {"api_key": None}},
+        {"openaq": {"stations": None}},
         {"openaq": {"page_limit": None}},
         {"transform": {"csv_encoding": None}},
         {"weather": {"chunk_days": None}},
@@ -141,6 +141,10 @@ def test_load_config_raises_when_file_missing(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "overrides",
     [
+        {"openaq": {"stations": []}},
+        {"openaq": {"stations": ["  "]}},
+        {"openaq": {"stations": [True]}},
+        {"openaq": {"api_key": 123}},
         {"openaq": {"page_limit": 0}},
         {"openaq": {"page_limit": -10}},
         {"openaq": {"page_limit": True}},
@@ -205,15 +209,16 @@ def test_load_config_normalizes_pollutants_and_accepts_zero_edge_bounds(
     assert cfg_all.transform.pollutants == ()
 
 
-def test_validate_startup_inputs_accepts_env_var_without_key_file(
+def test_validate_startup_inputs_accepts_env_var_without_toml_key(
     tmp_path: Path,
 ) -> None:
-    """Verify configured API key env var succeeds even when openaq-key.txt is absent."""
-    project_root, config_path = write_test_project(
+    """Verify configured API key env var succeeds even when openaq.api_key is empty."""
+    _, config_path = write_test_project(
         tmp_path,
-        overrides={"openaq": {"api_key_env_var": "CUSTOM_OPENAQ_KEY"}},
+        overrides={
+            "openaq": {"api_key": "", "api_key_env_var": "CUSTOM_OPENAQ_KEY"}
+        },
     )
-    (project_root / "configs" / "openaq-key.txt").unlink()
     cfg = load_config(config_path)
 
     startup = validate_startup_inputs(
@@ -228,50 +233,26 @@ def test_validate_startup_inputs_accepts_env_var_without_key_file(
 def test_validate_startup_inputs_fails_when_key_and_env_missing(
     tmp_path: Path,
 ) -> None:
-    """Verify missing or empty API key fails fast with FileNotFoundError or ValueError."""
-    project_root, config_path = write_test_project(tmp_path)
-    key_path = project_root / "configs" / "openaq-key.txt"
+    """Verify empty TOML API key and missing/blank env var fail fast with ValueError."""
+    _, config_path = write_test_project(
+        tmp_path, overrides={"openaq": {"api_key": "   "}}
+    )
     cfg = load_config(config_path)
 
-    key_path.unlink()
-    with pytest.raises(FileNotFoundError, match="OPENAQ_API_KEY"):
+    with pytest.raises(ValueError, match="OPENAQ_API_KEY"):
         validate_startup_inputs(cfg, environ={})
 
-    key_path.write_text("   \n\t\n", encoding="utf-8")
     with pytest.raises(ValueError, match="empty"):
         validate_startup_inputs(cfg, environ={"OPENAQ_API_KEY": "   "})
 
 
-def test_validate_startup_inputs_fails_when_stations_missing_or_empty(
+def test_load_config_normalizes_integer_and_string_stations(
     tmp_path: Path,
 ) -> None:
-    """Verify missing, blank, or comment-only stations file fails fast."""
-    project_root, config_path = write_test_project(tmp_path)
-    stations_path = project_root / "configs" / "stations.txt"
-    cfg = load_config(config_path)
-
-    stations_path.unlink()
-    with pytest.raises(FileNotFoundError, match="Stations file"):
-        validate_startup_inputs(cfg, environ={"OPENAQ_API_KEY": "ok"})
-
-    stations_path.write_text("", encoding="utf-8")
-    with pytest.raises(ValueError, match="No station IDs"):
-        validate_startup_inputs(cfg, environ={"OPENAQ_API_KEY": "ok"})
-
-    stations_path.write_text("# only a comment\n\n   # another\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="No station IDs"):
-        validate_startup_inputs(cfg, environ={"OPENAQ_API_KEY": "ok"})
-
-
-def test_validate_startup_inputs_ignores_comments_and_blank_lines(
-    tmp_path: Path,
-) -> None:
-    """Verify stations parser strips BOM, whitespace, blank lines, and # comments."""
-    project_root, config_path = write_test_project(tmp_path)
-    stations_path = project_root / "configs" / "stations.txt"
-    stations_path.write_text(
-        "\ufeff# Queretaro monitoring sites\n\n  235220  \n# disabled\n480392 # Centro\n   \n",
-        encoding="utf-8",
+    """Verify TOML stations normalize integer and whitespace-padded string IDs."""
+    _, config_path = write_test_project(
+        tmp_path,
+        overrides={"openaq": {"stations": [235220, "  480392  "]}},
     )
     cfg = load_config(config_path)
 
@@ -286,10 +267,9 @@ def test_write_config_snapshot_omits_api_key_and_records_weather_units(
     tmp_path: Path,
 ) -> None:
     """Verify resolved_config.json excludes secrets and records run metadata/units."""
-    project_root, config_path = write_test_project(tmp_path)
     secret = "SUPER_SECRET_OPENAQ_TOKEN_DO_NOT_LEAK"
-    (project_root / "configs" / "openaq-key.txt").write_text(
-        f"{secret}\n", encoding="utf-8"
+    _, config_path = write_test_project(
+        tmp_path, overrides={"openaq": {"api_key": secret}}
     )
     cfg = load_config(config_path)
     startup = validate_startup_inputs(cfg, environ={})
